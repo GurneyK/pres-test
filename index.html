@@ -1,0 +1,1397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Leveraging Claude — Team Walkthrough</title>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
+
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#060810;overflow:hidden;}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#F4F1EC;}
+  #app{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#060810;}
+  .stage{position:relative;transform-origin:center;will-change:transform;overflow:hidden;border-radius:6px;}
+  .controls{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
+    display:flex;gap:12px;align-items:center;
+    background:rgba(6,8,16,0.85);backdrop-filter:blur(20px);
+    padding:8px 16px;border-radius:999px;color:#fff;
+    font-size:12px;z-index:1000;border:1px solid rgba(255,255,255,0.1);
+    box-shadow:0 4px 40px rgba(0,0,0,0.5);}
+  .controls button{background:none;border:1px solid rgba(255,255,255,0.2);color:#fff;
+    padding:4px 12px;border-radius:999px;cursor:pointer;font-size:12px;
+    transition:border-color 0.2s,background 0.2s,box-shadow 0.2s;}
+  .controls button:hover:not(:disabled){border-color:rgba(217,119,87,0.7);background:rgba(217,119,87,0.12);box-shadow:0 0 12px rgba(217,119,87,0.2);}
+  .controls button:disabled{opacity:0.3;cursor:default;}
+  .controls .dots{display:flex;gap:6px;align-items:center;}
+  .controls .dot{width:7px;height:7px;border-radius:99px;padding:0;border:none;cursor:pointer;
+    background:rgba(255,255,255,0.2);transition:background 0.2s,transform 0.2s,box-shadow 0.2s;}
+  .controls .dot.active{background:#D97757;transform:scale(1.4);box-shadow:0 0 8px rgba(217,119,87,0.6);}
+  .controls .dot:hover:not(.active){background:rgba(255,255,255,0.5);}
+  @keyframes nx-blink{50%{opacity:0;}}
+  @keyframes glow-coral{0%,100%{text-shadow:0 0 20px rgba(217,119,87,0.7),0 0 40px rgba(217,119,87,0.3);}50%{text-shadow:0 0 40px rgba(217,119,87,1),0 0 80px rgba(217,119,87,0.5),0 0 120px rgba(217,119,87,0.2);}}
+  @keyframes glow-blue{0%,100%{text-shadow:0 0 20px rgba(124,168,255,0.7),0 0 40px rgba(124,168,255,0.3);}50%{text-shadow:0 0 40px rgba(124,168,255,1),0 0 80px rgba(124,168,255,0.5);}}
+  @keyframes glow-mint{0%,100%{text-shadow:0 0 20px rgba(127,227,196,0.7);}50%{text-shadow:0 0 40px rgba(127,227,196,1),0 0 80px rgba(127,227,196,0.5);}}
+  @keyframes float-y{0%,100%{transform:translateY(0);}50%{transform:translateY(-10px);}}
+  @keyframes scan-move{0%{transform:translateY(-100%);}100%{transform:translateY(100vh);}}
+  :fullscreen body,:-webkit-full-screen body{background:#060810;cursor:none;}
+  :fullscreen .controls,:-webkit-full-screen .controls{opacity:0;pointer-events:none;transition:opacity 0.4s;}
+  :fullscreen .controls:hover,:-webkit-full-screen .controls:hover{opacity:1;pointer-events:auto;cursor:default;}
+  :fullscreen #app,:-webkit-full-screen #app{background:#060810;}
+  .caret{display:inline-block;width:2px;height:1em;background:currentColor;vertical-align:text-bottom;margin-left:2px;animation:nx-blink 1s infinite;}
+  .gc{animation:glow-coral 2.5s ease-in-out infinite;}
+  .gb{animation:glow-blue 2.5s ease-in-out infinite;}
+  .gm{animation:glow-mint 2.5s ease-in-out infinite;}
+  .fl{animation:float-y 4s ease-in-out infinite;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<!-- 1) Primitives -->
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useEffect, useContext, createContext, useMemo } = React;
+
+const Easing = {
+  linear:     p => p,
+  in:         p => p * p,
+  out:        p => 1 - (1 - p) * (1 - p),
+  inOut:      p => p < 0.5 ? 2*p*p : 1 - Math.pow(-2*p+2,2)/2,
+  outCubic:   p => 1 - Math.pow(1-p,3),
+  inOutCubic: p => p < 0.5 ? 4*p**3 : 1 - Math.pow(-2*p+2,3)/2,
+  outQuint:   p => 1 - Math.pow(1-p,5),
+  outBack:    p => { const c1=1.70158,c3=c1+1; return 1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2); },
+  outElastic: p => { if(p===0||p===1) return p; const c4=(2*Math.PI)/3; return Math.pow(2,-10*p)*Math.sin((p*10-0.75)*c4)+1; },
+  inElastic:  p => { if(p===0||p===1) return p; const c4=(2*Math.PI)/3; return -Math.pow(2,10*p-10)*Math.sin((p*10-10.75)*c4); },
+  smooth:     p => p*p*p*(p*(6*p-15)+10),
+  outBounce:  p => { const n1=7.5625,d1=2.75; if(p<1/d1) return n1*p*p; if(p<2/d1) return n1*(p-=1.5/d1)*p+0.75; if(p<2.5/d1) return n1*(p-=2.25/d1)*p+0.9375; return n1*(p-=2.625/d1)*p+0.984375; },
+};
+
+const clamp01 = p => Math.max(0,Math.min(1,p));
+const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
+
+function twLerp(a,b,p) {
+  if(Array.isArray(a)&&Array.isArray(b)) return a.map((v,i)=>v+(b[i]-v)*p);
+  return a+(b-a)*p;
+}
+function interpolate(t,[i0,i1],[o0,o1],easing=Easing.linear) {
+  if(t<=i0) return o0; if(t>=i1) return o1;
+  const p=easing((t-i0)/(i1-i0));
+  if(Array.isArray(o0)) return twLerp(o0,o1,p);
+  return o0+(o1-o0)*p;
+}
+function seq(now,stops,easing=Easing.smooth) {
+  if(now<=stops[0][0]) return stops[0][1];
+  if(now>=stops.at(-1)[0]) return stops.at(-1)[1];
+  for(let i=0;i<stops.length-1;i++){
+    const[t0,v0,e]=stops[i]; const[t1,v1]=stops[i+1];
+    if(now>=t0&&now<t1){const p=(now-t0)/(t1-t0);return twLerp(v0,v1,(e||easing)(p));}
+  }
+  return stops.at(-1)[1];
+}
+function hold(now,stops){let v=stops[0][1];for(const[t,val]of stops)if(now>=t)v=val;else break;return v;}
+function envS(now,t0,t1,t2,t3){
+  if(now<=t0||now>=t3) return 0;
+  if(now<t1) return Easing.smooth(clamp01((now-t0)/(t1-t0)));
+  if(now<t2) return 1;
+  return Easing.smooth(1-clamp01((now-t2)/(t3-t2)));
+}
+
+const SC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*<>/\\|[]{}';
+
+const StageCtx = createContext({t:0,duration:1});
+const useTime = () => useContext(StageCtx).t;
+
+function useStageScale(w,h){
+  const [scale,setScale]=useState(1);
+  useEffect(()=>{
+    const fn=()=>setScale(Math.min(window.innerWidth/w,window.innerHeight/h));
+    fn(); window.addEventListener('resize',fn); return ()=>window.removeEventListener('resize',fn);
+  },[w,h]);
+  return scale;
+}
+
+function toggleFullscreen(){
+  if(document.fullscreenElement||document.webkitFullscreenElement){
+    (document.exitFullscreen||document.webkitExitFullscreen).call(document);
+  } else {
+    const el=document.documentElement;
+    (el.requestFullscreen||el.webkitRequestFullscreen).call(el);
+  }
+}
+
+function Layer({x=0,y=0,w,h,scale=1,rotation=0,opacity=1,style,children}){
+  return(
+    <div style={{position:'absolute',left:x,top:y,width:w,height:h,opacity,
+      transform:`scale(${scale}) rotate(${rotation}deg)`,transformOrigin:'center',...style}}>
+      {children}
+    </div>
+  );
+}
+
+window.__mousePos__={x:640,y:360};
+Object.assign(window,{StageCtx,Layer,useTime,useStageScale,toggleFullscreen,Easing,interpolate,twLerp,seq,hold,envS,clamp01,clamp,SC});
+</script>
+
+<!-- 2) Theme -->
+<script type="text/babel" data-presets="react">
+window.THEME={
+  bg:{
+    navy:  'radial-gradient(ellipse at 18% 20%, #162244 0%, #0a0e1a 55%, #060810 100%)',
+    ink:   'radial-gradient(ellipse at 52% 28%, #1e1535 0%, #0c0a14 55%, #06050a 100%)',
+    plum:  'radial-gradient(ellipse at 75% 22%, #2e1a40 0%, #140c20 55%, #07060d 100%)',
+    teal:  'radial-gradient(ellipse at 22% 72%, #0e2e2e 0%, #0a1a1a 55%, #050c0c 100%)',
+    ember: 'radial-gradient(ellipse at 72% 75%, #341c0e 0%, #190e0a 55%, #0a0604 100%)',
+    void:  'radial-gradient(ellipse at 50% 50%, #0e0818 0%, #080610 55%, #030208 100%)',
+    cosmic:'radial-gradient(ellipse at 28% 38%, #0c1a3e 0%, #08101e 50%, #050810 100%)',
+  },
+  ink:{primary:'#F4F1EC',secondary:'rgba(244,241,236,0.72)',muted:'rgba(244,241,236,0.46)'},
+  accent:{coral:'#D97757',blue:'#7CA8FF',mint:'#7FE3C4',gold:'#F0C060',violet:'#C084FC'},
+  glow:{
+    coral:'0 0 30px rgba(217,119,87,0.7),0 0 60px rgba(217,119,87,0.35)',
+    blue: '0 0 30px rgba(124,168,255,0.7),0 0 60px rgba(124,168,255,0.35)',
+    mint: '0 0 30px rgba(127,227,196,0.7),0 0 60px rgba(127,227,196,0.35)',
+  },
+  font:{
+    sans:'-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif',
+    mono:'ui-monospace,"SF Mono",Menlo,Consolas,monospace',
+  },
+};
+</script>
+
+<!-- 3) Shared UI -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate,envS,clamp01,clamp,useTime,SC}=window;
+const T=window.THEME;
+
+/* ── TypeText ── */
+function TypeText({text,start,dur,style}){
+  const t=useTime();
+  const p=clamp01((t-start)/dur);
+  const n=Math.floor(p*text.length);
+  const showCaret=t>=start&&t<start+dur+1.2;
+  return <span style={style}>{text.slice(0,n)}{showCaret&&<span className="caret"/>}</span>;
+}
+
+/* ── ScrambleText → smooth word-lift reveal (professional) ── */
+function ScrambleText({text,start,dur,style}){
+  const t=useTime();
+  const words=text.split(' ');
+  return(
+    <span style={style}>
+      {words.map((word,i)=>{
+        const ws=start+(i/Math.max(1,words.length))*dur*0.6;
+        const p=Easing.outQuint(clamp01((t-ws)/(dur*0.55)));
+        const y=(1-p)*38;
+        const op=clamp01((t-ws)/(dur*0.38));
+        return(
+          <span key={i} style={{display:'inline-block',overflow:'hidden',marginRight:'0.3em',verticalAlign:'bottom'}}>
+            <span style={{display:'inline-block',transform:`translateY(${y}px)`,opacity:op}}>{word}</span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/* ── SplitText → smooth word-lift reveal ── */
+function SplitText({text,start,dur,style,delay=0}){
+  const t=useTime();
+  const words=text.split(' ');
+  return(
+    <span style={style}>
+      {words.map((word,i)=>{
+        const ws=start+delay+(i/Math.max(1,words.length))*dur*0.6;
+        const p=Easing.outCubic(clamp01((t-ws)/(dur*0.55)));
+        const y=(1-p)*32;
+        const op=clamp01((t-ws)/(dur*0.35));
+        return(
+          <span key={i} style={{display:'inline-block',overflow:'hidden',marginRight:'0.3em',verticalAlign:'bottom'}}>
+            <span style={{display:'inline-block',transform:`translateY(${y}px)`,opacity:op}}>{word}</span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/* ── CountUp ── */
+function CountUp({from,to,start,dur,suffix='',prefix='',style}){
+  const t=useTime();
+  const p=Easing.outCubic(clamp01((t-start)/dur));
+  const val=Math.round(from+(to-from)*p);
+  return <span style={style}>{prefix}{val}{suffix}</span>;
+}
+
+/* ── Chip ── */
+function Chip({label,accent}){
+  return(
+    <span style={{
+      display:'inline-block',padding:'7px 16px',borderRadius:999,
+      border:`1px solid ${accent}88`,background:`${accent}1a`,
+      color:T.ink.primary,fontFamily:T.font.sans,fontSize:14,fontWeight:600,
+      letterSpacing:0.3,marginRight:10,
+      boxShadow:`0 0 16px ${accent}22`,
+    }}>{label}</span>
+  );
+}
+
+/* ── HoloPanel — 3-D tilt + holographic shimmer ── */
+function HoloPanel({url,w=460,h=300,children}){
+  const pos=window.__mousePos__;
+  const dx=(pos.x-640)/640;
+  const dy=(pos.y-360)/360;
+  const rx=dy*-7;
+  const ry=dx*9;
+  const shimAngle=105+ry*3;
+  const shimPos=50+ry*12;
+  return(
+    <div style={{
+      width:w,height:h,borderRadius:14,overflow:'hidden',
+      background:'linear-gradient(145deg,#0d1220,#0a0e1a)',
+      border:'1px solid rgba(124,168,255,0.22)',
+      boxShadow:`0 30px 80px rgba(0,0,0,0.6),0 0 40px rgba(124,168,255,0.06),inset 0 1px 0 rgba(255,255,255,0.05)`,
+      boxSizing:'border-box',position:'relative',
+      transform:`perspective(900px) rotateX(${rx}deg) rotateY(${ry}deg)`,
+      transition:'transform 0.08s ease',
+    }}>
+      {/* shimmer */}
+      <div style={{
+        position:'absolute',inset:0,pointerEvents:'none',zIndex:20,borderRadius:14,
+        background:`linear-gradient(${shimAngle}deg,transparent 20%,rgba(124,168,255,0.07) ${shimPos-12}%,rgba(217,119,87,0.05) ${shimPos}%,rgba(127,227,196,0.04) ${shimPos+6}%,transparent ${shimPos+16}%)`,
+      }}/>
+      {/* top bar */}
+      <div style={{height:34,background:'rgba(255,255,255,0.03)',backdropFilter:'blur(4px)',
+        borderBottom:'1px solid rgba(255,255,255,0.06)',
+        display:'flex',alignItems:'center',gap:7,padding:'0 12px'}}>
+        <div style={{width:10,height:10,borderRadius:99,background:'#FF5F57',boxShadow:'0 0 6px rgba(255,95,87,0.5)'}}/>
+        <div style={{width:10,height:10,borderRadius:99,background:'#FEBC2E',boxShadow:'0 0 6px rgba(254,188,46,0.5)'}}/>
+        <div style={{width:10,height:10,borderRadius:99,background:'#28C840',boxShadow:'0 0 6px rgba(40,200,64,0.5)'}}/>
+        <div style={{marginLeft:14,padding:'4px 12px',background:'rgba(0,0,0,0.3)',
+          border:'1px solid rgba(255,255,255,0.06)',borderRadius:7,fontSize:12,
+          color:'rgba(255,255,255,0.5)',flex:1,fontFamily:T.font.mono,
+          overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'}}>{url}</div>
+      </div>
+      <div style={{padding:22,height:h-34,boxSizing:'border-box',overflow:'hidden'}}>{children}</div>
+    </div>
+  );
+}
+
+/* ── BranchDiagram (enhanced) ── */
+function BranchDiagram({lt}){
+  const nOp=(s)=>interpolate(lt,[s,s+0.4],[0,1],Easing.outBack);
+  const lOp=(s)=>interpolate(lt,[s,s+0.45],[0,1],Easing.outCubic);
+  const root={x:230,y:30};
+  const kids=[{x:30,y:175,label:'Research'},{x:230,y:175,label:'Build'},{x:430,y:175,label:'Verify'}];
+  return(
+    <svg width={460} height={220} style={{overflow:'visible'}}>
+      <defs>
+        <filter id="glow-svg"><feGaussianBlur stdDeviation="3" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      {kids.map((k,i)=>{
+        const s=1.0+i*0.28;
+        const op=lOp(s);
+        const drawP=interpolate(lt,[s,s+0.45],[0,1],Easing.outCubic);
+        const targetX=k.x===root.x ? k.x+0.5 : k.x;
+        const animX2=root.x+(targetX-root.x)*drawP;
+        const animY2=(root.y+18)+((k.y-20)-(root.y+18))*drawP;
+        return <line key={i} x1={root.x} y1={root.y+18} x2={animX2} y2={animY2}
+          stroke={T.accent.blue} strokeWidth={3.5} opacity={op*0.95}/>;
+      })}
+      <g opacity={nOp(0.3)} filter="url(#glow-svg)">
+        <rect x={root.x-72} y={root.y-20} width={144} height={40} rx={12} fill="rgba(217,119,87,0.15)" stroke={T.accent.coral} strokeWidth={1.5}/>
+        <text x={root.x} y={root.y+6} textAnchor="middle" fill={T.ink.primary} fontFamily={T.font.sans} fontSize={15} fontWeight="800">Plan</text>
+      </g>
+      {kids.map((k,i)=>{
+        const s=1.3+i*0.28;
+        const op=nOp(s);
+        const ty=interpolate(lt,[s,s+0.4],[18,0],Easing.outBack);
+        const pulse=0.6+0.4*Math.sin(lt*2+i);
+        return(
+          <g key={k.label} opacity={op} transform={`translate(0,${ty})`} filter="url(#glow-svg)">
+            <rect x={k.x-68} y={k.y-20} width={136} height={40} rx={12} fill="rgba(124,168,255,0.12)" stroke={T.accent.blue} strokeWidth={1.5} strokeOpacity={pulse}/>
+            <text x={k.x} y={k.y+6} textAnchor="middle" fill={T.ink.primary} fontFamily={T.font.sans} fontSize={14} fontWeight="700">{k.label}</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/* ── Enhanced Particles — comet trails ── */
+const COMETS=Array.from({length:24},(_,i)=>({
+  bx:(i*173)%1280, by:(i*97)%720,
+  amp:22+(i%5)*8, freq:0.12+(i%4)*0.04, phase:i*0.73,
+  size:1.5+(i%3)*0.8,
+  hue:i%3===0?'217,119,87':i%3===1?'124,168,255':'127,227,196',
+  speed:0.3+(i%5)*0.08,
+}));
+
+function Particles({t}){
+  return(
+    <>
+      {COMETS.map((p,i)=>{
+        const x=p.bx+Math.sin(t*p.freq+p.phase)*p.amp;
+        const y=p.by+Math.cos(t*p.freq*0.75+p.phase)*p.amp*0.65;
+        const op=0.2+0.35*Math.sin(t*p.speed+p.phase);
+        const glow=op>0.4;
+        return(
+          <div key={i} style={{
+            position:'absolute',left:x,top:y,width:p.size,height:p.size,
+            borderRadius:'50%',
+            background:`rgba(${p.hue},${Math.max(0,op)})`,
+            boxShadow:glow?`0 0 ${p.size*4}px rgba(${p.hue},${op*0.8}),0 0 ${p.size*8}px rgba(${p.hue},${op*0.3})`:undefined,
+          }}/>
+        );
+      })}
+    </>
+  );
+}
+
+/* ── AuroraLayer — shifting atmospheric glow ── */
+function AuroraLayer({lt}){
+  const x1=22+20*Math.sin(lt*0.22+0.5);
+  const y1=28+15*Math.cos(lt*0.18);
+  const x2=74+18*Math.cos(lt*0.28+1.1);
+  const y2=58+14*Math.sin(lt*0.21+2.0);
+  const x3=50+24*Math.sin(lt*0.16+3.0);
+  const y3=72+12*Math.cos(lt*0.24+1.0);
+  return(
+    <div style={{position:'absolute',inset:0,pointerEvents:'none',zIndex:0,opacity:0.45}}>
+      <div style={{position:'absolute',inset:0,background:`radial-gradient(ellipse 58% 42% at ${x1}% ${y1}%,rgba(124,168,255,0.38) 0%,transparent 72%)`}}/>
+      <div style={{position:'absolute',inset:0,background:`radial-gradient(ellipse 48% 36% at ${x2}% ${y2}%,rgba(217,119,87,0.28) 0%,transparent 72%)`}}/>
+      <div style={{position:'absolute',inset:0,background:`radial-gradient(ellipse 40% 32% at ${x3}% ${y3}%,rgba(127,227,196,0.22) 0%,transparent 72%)`}}/>
+    </div>
+  );
+}
+
+/* ── Scanlines ── */
+function Scanlines(){
+  return(
+    <div style={{position:'absolute',inset:0,pointerEvents:'none',opacity:0.04,mixBlendMode:'overlay',
+      backgroundImage:'repeating-linear-gradient(0deg,rgba(255,255,255,0.5) 0px,rgba(255,255,255,0.5) 1px,transparent 1px,transparent 3px)'}}/>
+  );
+}
+
+/* ── NeuralNet — floating connected nodes ── */
+const NET_NODES=[
+  {x:140,y:110},{x:370,y:70},{x:640,y:130},{x:910,y:75},{x:1110,y:150},
+  {x:190,y:360},{x:450,y:310},{x:780,y:340},{x:1060,y:300},
+  {x:290,y:580},{x:640,y:560},{x:960,y:570},{x:1150,y:470},{x:75,y:490},
+];
+const NET_EDGES=[[0,1],[1,2],[2,3],[3,4],[0,5],[1,6],[2,7],[3,8],[4,8],[5,6],[6,7],[7,8],[5,9],[6,10],[7,10],[8,11],[9,10],[10,11],[11,12],[8,12],[4,12],[12,13],[13,5]];
+
+function NeuralNet({lt,opacity=0.6}){
+  return(
+    <svg style={{position:'absolute',inset:0,opacity}} width={1280} height={720}>
+      {NET_EDGES.map(([a,b],i)=>{
+        const na=NET_NODES[a],nb=NET_NODES[b];
+        const aop=clamp01((lt-i*0.07)/0.5);
+        const pulse=0.12+0.1*Math.sin(lt*0.6+i*0.55);
+        return <line key={i} x1={na.x} y1={na.y} x2={nb.x} y2={nb.y}
+          stroke={`rgba(124,168,255,${pulse})`} strokeWidth={1} opacity={aop}/>;
+      })}
+      {NET_NODES.map((n,i)=>{
+        const aop=clamp01((lt-i*0.1)/0.4);
+        const pulse=0.45+0.55*Math.sin(lt*1.1+i*0.9);
+        const r=2.5+1.5*pulse;
+        const isCorner=i%3===0;
+        const col=isCorner?'217,119,87':'124,168,255';
+        return(
+          <g key={i} opacity={aop}>
+            <circle cx={n.x} cy={n.y} r={r} fill={`rgba(${col},0.85)`}/>
+            <circle cx={n.x} cy={n.y} r={r*3} fill="none" stroke={`rgba(${col},${pulse*0.25})`} strokeWidth={1}/>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/* ── SpotlightInner ── */
+function SpotlightInner(){
+  const ref=useRef(null);
+  const [pos,setPos]=useState({x:640,y:360,active:false});
+  useEffect(()=>{
+    const onMove=(e)=>{
+      const el=ref.current?.closest('.stage')||ref.current;
+      if(!el) return;
+      const rect=el.getBoundingClientRect();
+      const sc=rect.width/1280||1;
+      const x=(e.clientX-rect.left)/sc;
+      const y=(e.clientY-rect.top)/sc;
+      window.__mousePos__={x,y};
+      setPos({x,y,active:true});
+    };
+    const onLeave=()=>setPos(p=>({...p,active:false}));
+    window.addEventListener('mousemove',onMove);
+    window.addEventListener('mouseleave',onLeave);
+    return()=>{window.removeEventListener('mousemove',onMove);window.removeEventListener('mouseleave',onLeave);};
+  },[]);
+  return(
+    <div ref={ref} style={{position:'absolute',inset:0,pointerEvents:'none',zIndex:4}}>
+      <div style={{position:'absolute',inset:0,opacity:pos.active?1:0,transition:'opacity 0.5s',
+        background:`radial-gradient(circle 420px at ${pos.x}px ${pos.y}px,rgba(217,119,87,0.1),rgba(124,168,255,0.04) 50%,transparent 75%)`}}/>
+    </div>
+  );
+}
+
+/* ── Wordmark ── */
+function Wordmark(){
+  return(
+    <div style={{position:'absolute',right:28,bottom:22,opacity:0.45,zIndex:5,
+      display:'flex',alignItems:'center',gap:8,fontFamily:T.font.mono,
+      fontSize:11,color:T.ink.muted,letterSpacing:1.2}}>
+      <div style={{width:5,height:5,borderRadius:99,background:T.accent.coral,boxShadow:'0 0 6px rgba(217,119,87,0.6)'}}/>
+      BUILT WITH CLAUDE
+    </div>
+  );
+}
+
+/* ── TransitionFlash ── */
+function TransitionFlash({active}){
+  if(!active) return null;
+  return(
+    <div style={{position:'absolute',inset:0,zIndex:60,pointerEvents:'none'}}>
+      <div style={{position:'absolute',inset:0,background:'rgba(217,87,87,0.18)',transform:'translateX(5px)',mixBlendMode:'screen'}}/>
+      <div style={{position:'absolute',inset:0,background:'rgba(87,119,217,0.18)',transform:'translateX(-5px)',mixBlendMode:'screen'}}/>
+      <div style={{position:'absolute',inset:0,background:'rgba(255,255,255,0.04)'}}/>
+    </div>
+  );
+}
+
+Object.assign(window,{TypeText,ScrambleText,SplitText,CountUp,Chip,HoloPanel,BranchDiagram,Particles,AuroraLayer,Scanlines,SpotlightInner,NeuralNet,Wordmark,TransitionFlash});
+})();
+</script>
+
+<!-- Scene 1: Title -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate,envS}=window;
+const {ScrambleText,SplitText,AuroraLayer,NeuralNet}=window;
+const T=window.THEME;
+
+function scene1Title(lt){
+  const netOp=interpolate(lt,[0,1.2],[0,1],Easing.outCubic);
+  const kickerOp=interpolate(lt,[0.3,0.9],[0,1],Easing.outCubic);
+  const kickerX=interpolate(lt,[0.3,0.9],[-40,0],Easing.outCubic);
+  const subOp=interpolate(lt,[2.2,3.0],[0,1],Easing.outCubic);
+  const ruleW=interpolate(lt,[1.8,2.6],[0,160],Easing.outCubic);
+  const authorOp=interpolate(lt,[3.2,3.8],[0,1],Easing.outCubic);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <div style={{opacity:netOp,pointerEvents:'none'}}><NeuralNet lt={lt} opacity={0.5}/></div>
+      <div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',zIndex:2}}>
+        <div style={{opacity:kickerOp,transform:`translateX(${kickerX}px)`,
+          fontFamily:T.font.mono,fontSize:14,letterSpacing:5,color:T.accent.coral,
+          textTransform:'uppercase',marginBottom:20,textShadow:T.glow.coral}}>
+          A working session
+        </div>
+        <div style={{fontFamily:T.font.sans,fontWeight:800,fontSize:100,letterSpacing:-3,textAlign:'center',lineHeight:1.0}}>
+          <ScrambleText text="Leveraging" start={0.5} dur={1.0}
+            style={{color:T.ink.primary,display:'block'}}/>
+          <SplitText text="Claude" start={1.3} dur={0.55}
+            style={{background:`linear-gradient(90deg,${T.accent.coral},${T.accent.blue},${T.accent.mint})`,
+              WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent',display:'inline-block',
+              filter:'drop-shadow(0 0 40px rgba(217,119,87,0.4))'}}/>
+        </div>
+        <div style={{width:ruleW,height:2,background:`linear-gradient(90deg,transparent,${T.accent.coral},${T.accent.blue},transparent)`,margin:'28px 0',boxShadow:`0 0 20px rgba(124,168,255,0.3)`}}/>
+        <div style={{opacity:subOp,fontFamily:T.font.sans,fontSize:22,color:T.ink.secondary,textAlign:'center',maxWidth:620,lineHeight:1.5}}>
+          What I've built, how I find skills,<br/>and why I keep getting better at this.
+        </div>
+        <div style={{opacity:authorOp,marginTop:28,fontFamily:T.font.mono,fontSize:13,color:T.ink.muted,letterSpacing:2}}>
+          GURNOOR KAHLON
+        </div>
+      </div>
+    </Layer>
+  );
+}
+window.scene1Title=scene1Title;
+})();
+</script>
+
+<!-- Scene 2: Hook -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {SplitText,Chip,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene2Hook(lt){
+  const l1Op=interpolate(lt,[0.2,0.9],[0,1],Easing.outCubic);
+  const l1Y=interpolate(lt,[0.2,0.9],[20,0],Easing.outCubic);
+  const buildOp=interpolate(lt,[1.1,1.7],[0,1],Easing.outCubic);
+  const buildY=interpolate(lt,[1.1,1.7],[18,0],Easing.outCubic);
+  const chips=['Code','Animations','Workflows','Documentation','Automation'];
+  const chipStarts=[2.0,2.25,2.5,2.75,3.0];
+  const accents=[T.accent.coral,T.accent.blue,T.accent.mint,T.accent.coral,T.accent.blue];
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:16,zIndex:2}}>
+        <div style={{opacity:l1Op,transform:`translateY(${l1Y}px)`,fontSize:46,fontWeight:600,color:T.ink.secondary,fontFamily:T.font.sans,letterSpacing:-0.5}}>
+          I don't just <em style={{color:T.ink.primary,fontStyle:'normal',fontWeight:700}}>chat</em> with Claude.
+        </div>
+        <div style={{opacity:buildOp,transform:`translateY(${buildY}px)`,
+          fontSize:76,fontWeight:900,fontFamily:T.font.sans,letterSpacing:-2,
+          background:`linear-gradient(90deg,${T.accent.coral},${T.accent.blue})`,
+          WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent',
+          filter:'drop-shadow(0 0 50px rgba(124,168,255,0.3))',textAlign:'center'}}>
+          I BUILD WITH IT.
+        </div>
+        <div style={{display:'flex',marginTop:16,flexWrap:'wrap',justifyContent:'center',gap:6}}>
+          {chips.map((c,i)=>{
+            const cs=chipStarts[i];
+            const op=interpolate(lt,[cs,cs+0.4],[0,1],Easing.outCubic);
+            const y=interpolate(lt,[cs,cs+0.45],[20,0],Easing.outBack);
+            return <div key={c} style={{opacity:op,transform:`translateY(${y}px)`}}><Chip label={c} accent={accents[i]}/></div>;
+          })}
+        </div>
+      </div>
+    </Layer>
+  );
+}
+window.scene2Hook=scene2Hook;
+})();
+</script>
+
+<!-- Scene 3: What I've built -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate,clamp01}=window;
+const {ScrambleText,Chip,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene3Built(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const tagOp=interpolate(lt,[1.8,2.3],[0,1],Easing.outBack);
+  const tagScale=interpolate(lt,[1.8,2.3],[0.7,1],Easing.outBack);
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const scrubP=clamp01((lt-2.5)/7);
+  const blocks=[T.accent.coral,T.accent.blue,T.accent.mint,T.accent.coral];
+  const pulse=0.7+0.3*Math.sin(lt*2.5);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={140} w={540} h={440} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:46,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="Single-file videos." start={0.2} dur={0.9} style={{display:'block'}}/>
+          <span style={{color:T.accent.coral,textShadow:T.glow.coral}}>No video files.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          React + Babel, one HTML file, one timeline. Every scene is a pure function of time — scrubbable, fully deterministic, zero rendering pipeline.
+        </div>
+        <div style={{opacity:tagOp,transform:`scale(${tagScale})`,transformOrigin:'left center',marginTop:28}}>
+          <Chip label="html-video-teasers skill" accent={T.accent.coral}/>
+        </div>
+      </Layer>
+      <Layer x={690} y={205} w={460} h={300} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="teaser.html" w={460} h={300}>
+          <div style={{height:'100%',display:'flex',flexDirection:'column',justifyContent:'center',gap:18}}>
+            <div style={{display:'flex',alignItems:'center',gap:10}}>
+              <div style={{width:34,height:34,borderRadius:99,background:T.accent.coral,
+                display:'flex',alignItems:'center',justifyContent:'center',
+                color:'#1a0f0a',fontSize:14,flexShrink:0,
+                boxShadow:`0 0 20px rgba(217,119,87,${pulse*0.5})`}}>▶</div>
+              <div style={{flex:1,height:6,borderRadius:99,background:'rgba(255,255,255,0.07)',position:'relative',overflow:'hidden'}}>
+                <div style={{position:'absolute',inset:0,width:`${scrubP*100}%`,
+                  background:`linear-gradient(90deg,${T.accent.coral},${T.accent.blue})`,borderRadius:99,
+                  boxShadow:'0 0 10px rgba(124,168,255,0.4)'}}/>
+              </div>
+              <div style={{fontFamily:T.font.mono,fontSize:11,color:T.ink.muted}}>{(scrubP*38).toFixed(1)}s</div>
+            </div>
+            <div style={{display:'flex',gap:8}}>
+              {blocks.map((c,i)=>(
+                <div key={i} style={{flex:1,height:48,borderRadius:8,
+                  background:`${c}22`,border:`1px solid ${c}55`,
+                  boxShadow:`inset 0 0 20px ${c}11`}}/>
+              ))}
+            </div>
+            <div style={{fontFamily:T.font.mono,fontSize:12,color:T.accent.mint,opacity:0.7}}>no_video_file_required.jsx</div>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene3Built=scene3Built;
+})();
+</script>
+
+<!-- Scene 4: GitHub design library -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene4Github(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const linkOp=interpolate(lt,[1.8,2.4],[0,1],Easing.outCubic);
+  const linkX=interpolate(lt,[1.8,2.4],[-20,0],Easing.outBack);
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const stars=[1,2,3].map((_,i)=>({
+    op:interpolate(lt,[2.5+i*0.3,2.9+i*0.3],[0,1],Easing.outBack),
+    scale:interpolate(lt,[2.5+i*0.3,2.9+i*0.3],[0,1],Easing.outBack),
+  }));
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={160} w={540} h={400} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:46,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="A design system" start={0.2} dur={0.8} style={{display:'block'}}/>
+          <span style={{color:T.accent.blue,textShadow:T.glow.blue}}>Claude actually follows.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          Tokens, components, patterns — one repo. Claude reads it before it builds anything, so every output looks like mine, every time.
+        </div>
+        <a href="https://github.com/GurneyK/Design-library" target="_blank" rel="noopener noreferrer"
+          style={{opacity:linkOp,transform:`translateX(${linkX}px)`,marginTop:26,display:'inline-flex',alignItems:'center',gap:8,
+            fontFamily:T.font.mono,fontSize:15,color:T.accent.blue,textDecoration:'none',
+            borderBottom:`1px solid ${T.accent.blue}55`,paddingBottom:3,
+            textShadow:T.glow.blue,transition:'all 0.2s'}}>
+          github.com/GurneyK/Design-library →
+        </a>
+      </Layer>
+      <Layer x={690} y={200} w={460} h={300} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="github.com/GurneyK/Design-library" w={460} h={300}>
+          <div style={{display:'flex',flexDirection:'column',gap:16}}>
+            <div style={{display:'flex',alignItems:'center',gap:10}}>
+              <div style={{width:10,height:10,borderRadius:99,background:T.accent.coral,boxShadow:`0 0 8px ${T.accent.coral}`}}/>
+              <div style={{fontFamily:T.font.mono,fontSize:15,color:T.ink.primary,fontWeight:700}}>Design-library</div>
+            </div>
+            <div style={{fontFamily:T.font.sans,fontSize:13,color:T.ink.secondary,lineHeight:1.6}}>
+              Design tokens, components & patterns — the system Claude references for every build.
+            </div>
+            <div style={{display:'flex',gap:14,fontFamily:T.font.mono,fontSize:12,color:T.ink.muted}}>
+              <span>⭐ tokens</span><span>⎇ components</span><span>◆ patterns</span>
+            </div>
+            <div style={{display:'flex',gap:8,marginTop:4}}>
+              {['colors','spacing','typography'].map((s,i)=>(
+                <div key={s} style={{opacity:stars[i]?.op||0,transform:`scale(${stars[i]?.scale||0})`,
+                  padding:'4px 10px',borderRadius:6,background:`rgba(124,168,255,0.12)`,
+                  border:`1px solid rgba(124,168,255,0.25)`,fontSize:11,fontFamily:T.font.mono,color:T.accent.blue}}>
+                  {s}
+                </div>
+              ))}
+            </div>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene4Github=scene4Github;
+})();
+</script>
+
+<!-- Scene 5: Finding & installing skills -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,TypeText,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene5Skills(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const cmd='/skill search animation';
+  const items=[
+    {name:'code-review',col:T.accent.coral},
+    {name:'verify',col:T.accent.blue},
+    {name:'html-video-teasers',col:T.accent.mint},
+    {name:'security-review',col:T.accent.coral},
+    {name:'run',col:T.accent.blue},
+  ];
+  const iStarts=[2.8,3.1,3.4,3.7,4.0];
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={160} w={540} h={400} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:44,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="Skills aren't built in." start={0.2} dur={0.8} style={{display:'block'}}/>
+          <span style={{color:T.accent.mint,textShadow:T.glow.mint}}>I go find them.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          Some ship with Claude Code. Others I find online, adapt to how my team works, and drop into the skills folder — then Claude reaches for them like any other tool.
+        </div>
+      </Layer>
+      <Layer x={690} y={185} w={460} h={330} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="~/.claude/skills" w={460} h={330}>
+          <div style={{fontFamily:T.font.mono,fontSize:14,color:T.ink.primary}}>
+            <div style={{color:T.accent.mint,marginBottom:14}}>$ <TypeText text={cmd} start={1.5} dur={1.0}/></div>
+            <div style={{display:'flex',flexDirection:'column',gap:10}}>
+              {items.map((it,i)=>{
+                const s=iStarts[i];
+                const op=interpolate(lt,[s,s+0.35],[0,1],Easing.outCubic);
+                const x=interpolate(lt,[s,s+0.35],[-16,0],Easing.outCubic);
+                return(
+                  <div key={it.name} style={{opacity:op,transform:`translateX(${x}px)`,
+                    display:'flex',alignItems:'center',gap:10,fontSize:13,
+                    padding:'6px 10px',borderRadius:8,
+                    background:`${it.col}0f`,border:`1px solid ${it.col}22`}}>
+                    <span style={{color:it.col,fontSize:15}}>›</span>
+                    <span style={{color:T.ink.secondary}}>{it.name}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene5Skills=scene5Skills;
+})();
+</script>
+
+<!-- Scene 6: Memory system -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene6Memory(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const lines=[
+    {k:'name:',v:'feedback_testing',c:T.accent.coral},
+    {k:'type:',v:'feedback',c:T.accent.blue},
+    {k:'why:',v:'real DB not mocks — prod bug',c:T.ink.secondary},
+    {k:'how:',v:'always hit real database in tests',c:T.ink.secondary},
+  ];
+  const lStarts=[2.3,2.8,3.3,3.8];
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={160} w={540} h={400} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:46,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="I only have to" start={0.2} dur={0.7} style={{display:'block'}}/>
+          <span style={{color:T.accent.coral,textShadow:T.glow.coral}}>teach it once.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          Claude writes its own memory files — preferences, corrections, project context. Next session, it already knows how I like to work. No re-explaining. Ever.
+        </div>
+      </Layer>
+      <Layer x={690} y={200} w={460} h={310} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="memory/feedback_testing.md" w={460} h={310}>
+          <div style={{fontFamily:T.font.mono,fontSize:13,lineHeight:1.8}}>
+            <div style={{color:T.accent.mint,marginBottom:6}}>---</div>
+            {lines.map((l,i)=>{
+              const s=lStarts[i];
+              const op=interpolate(lt,[s,s+0.35],[0,1],Easing.outCubic);
+              const x=interpolate(lt,[s,s+0.35],[-10,0],Easing.outCubic);
+              return(
+                <div key={l.k} style={{opacity:op,transform:`translateX(${x}px)`}}>
+                  <span style={{color:T.accent.coral}}>{l.k}</span>
+                  <span style={{color:l.c,marginLeft:8}}>{l.v}</span>
+                </div>
+              );
+            })}
+            <div style={{color:T.accent.mint,marginTop:6}}>---</div>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene6Memory=scene6Memory;
+})();
+</script>
+
+<!-- Scene 7: Plan mode / subagents -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,BranchDiagram,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene7Plan(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const panelOp=interpolate(lt,[1.0,1.8],[0,1],Easing.outCubic);
+  const panelScale=interpolate(lt,[1.0,1.8],[0.85,1],Easing.outBack);
+  const tagOp=interpolate(lt,[3.2,3.7],[0,1],Easing.outCubic);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={160} w={540} h={400} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:44,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="For big jobs," start={0.2} dur={0.7} style={{display:'block'}}/>
+          <span style={{color:T.accent.violet||T.accent.blue,textShadow:T.glow.blue}}>it doesn't just wing it.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          Plan mode maps the entire job first. Then subagents split off and run pieces in parallel — each focused, none confused. The thread never breaks.
+        </div>
+        <div style={{opacity:tagOp,marginTop:24,fontFamily:T.font.mono,fontSize:13,color:T.accent.blue,
+          padding:'8px 14px',borderRadius:8,display:'inline-block',
+          background:'rgba(124,168,255,0.08)',border:'1px solid rgba(124,168,255,0.25)'}}>
+          /plan → subagents → result
+        </div>
+      </Layer>
+      <Layer x={690} y={240} w={460} h={240} opacity={panelOp} style={{transform:`scale(${panelScale})`,transformOrigin:'center',zIndex:2}}>
+        <BranchDiagram lt={lt}/>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene7Plan=scene7Plan;
+})();
+</script>
+
+<!-- Scene 8: The Multiplier (NEW) -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate,clamp01}=window;
+const {ScrambleText,SplitText,CountUp,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene8Multiplier(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const barOp=interpolate(lt,[1.8,2.4],[0,1],Easing.outCubic);
+  const beforeW=interpolate(lt,[2.0,2.8],[0,340],Easing.outCubic);
+  const afterW=interpolate(lt,[2.6,3.4],[0,60],Easing.outCubic);
+  const multOp=interpolate(lt,[3.5,4.2],[0,1],Easing.outBack);
+  const multScale=interpolate(lt,[3.5,4.2],[0.5,1],Easing.outElastic);
+  const beforeFull=lt>2.8;
+  const afterFull=lt>3.4;
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={140} w={520} h={440} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:46,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="The 10× effect" start={0.2} dur={0.8} style={{display:'block'}}/>
+          <span style={{color:T.accent.gold||T.accent.coral,textShadow:T.glow.coral}}>is real.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          Not hype. When memory, skills, and plan mode stack together, measured output per hour multiplies. Fast.
+        </div>
+      </Layer>
+      <Layer x={700} y={160} w={480} h={400} opacity={barOp} style={{zIndex:2}}>
+        <div style={{display:'flex',flexDirection:'column',gap:32,padding:'30px 0'}}>
+          {/* Before */}
+          <div>
+            <div style={{fontFamily:T.font.mono,fontSize:12,color:T.ink.muted,marginBottom:10,letterSpacing:2}}>WITHOUT CLAUDE</div>
+            <div style={{display:'flex',alignItems:'center',gap:12}}>
+              <div style={{height:36,width:beforeW,borderRadius:8,
+                background:`linear-gradient(90deg,rgba(244,241,236,0.15),rgba(244,241,236,0.08))`,
+                border:'1px solid rgba(244,241,236,0.1)',minWidth:0,transition:'none'}}/>
+              <div style={{fontFamily:T.font.mono,fontSize:14,color:T.ink.secondary,whiteSpace:'nowrap'}}>
+                {beforeFull ? '~8 hours / task' : ''}
+              </div>
+            </div>
+          </div>
+          {/* After */}
+          <div>
+            <div style={{fontFamily:T.font.mono,fontSize:12,color:T.accent.mint,marginBottom:10,letterSpacing:2}}>WITH CLAUDE</div>
+            <div style={{display:'flex',alignItems:'center',gap:12}}>
+              <div style={{height:36,width:afterW,borderRadius:8,
+                background:`linear-gradient(90deg,${T.accent.coral},${T.accent.mint})`,
+                boxShadow:`0 0 20px rgba(127,227,196,0.3)`,minWidth:0,transition:'none'}}/>
+              <div style={{fontFamily:T.font.mono,fontSize:14,color:T.accent.mint,whiteSpace:'nowrap',textShadow:T.glow.mint}}>
+                {afterFull ? '~45 minutes' : ''}
+              </div>
+            </div>
+          </div>
+          {/* 10x badge */}
+          <div style={{opacity:multOp,transform:`scale(${multScale})`,transformOrigin:'left center',
+            display:'flex',alignItems:'baseline',gap:12,marginTop:8}}>
+            <div style={{fontSize:72,fontWeight:900,fontFamily:T.font.sans,
+              background:`linear-gradient(135deg,${T.accent.coral},${T.accent.gold||T.accent.blue})`,
+              WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent',
+              filter:'drop-shadow(0 0 30px rgba(217,119,87,0.5))'}}>10×</div>
+            <div style={{fontSize:18,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.4}}>
+              more output<br/>same hours
+            </div>
+          </div>
+        </div>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene8Multiplier=scene8Multiplier;
+})();
+</script>
+
+<!-- Scene 9: Why I enjoy it -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {SplitText,Chip,AuroraLayer}=window;
+const T=window.THEME;
+
+const STARS=Array.from({length:12},(_,i)=>({
+  x:200+i*74,y:180+((i*37)%140),size:2+i%3,phase:i*0.8,
+}));
+
+function scene9Why(lt){
+  const quoteOp=interpolate(lt,[0.3,1.1],[0,1],Easing.outCubic);
+  const quoteY=interpolate(lt,[0.3,1.1],[24,0],Easing.outCubic);
+  const quoteScale=interpolate(lt,[0.3,1.1],[0.96,1],Easing.outCubic);
+  const reasons=['Fast iteration','No ego, just output','Handles the boring parts'];
+  const rStarts=[1.7,2.0,2.3];
+  const accents=[T.accent.coral,T.accent.blue,T.accent.mint];
+  const starOp=interpolate(lt,[1.5,2.0],[0,1],Easing.outCubic);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      {/* floating stars */}
+      <div style={{opacity:starOp,pointerEvents:'none'}}>
+        {STARS.map((s,i)=>{
+          const pulse=0.3+0.7*Math.abs(Math.sin(lt*0.8+s.phase));
+          return(
+            <div key={i} style={{position:'absolute',left:s.x,top:s.y,width:s.size,height:s.size,
+              borderRadius:'50%',background:`rgba(124,168,255,${pulse})`,
+              boxShadow:`0 0 ${s.size*4}px rgba(124,168,255,${pulse*0.6})`}}/>
+          );
+        })}
+      </div>
+      <div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:'0 160px',zIndex:2}}>
+        <div style={{opacity:quoteOp,transform:`translateY(${quoteY}px) scale(${quoteScale})`,
+          fontSize:46,fontWeight:700,fontStyle:'italic',color:T.ink.primary,
+          fontFamily:T.font.sans,textAlign:'center',lineHeight:1.35,
+          textShadow:'0 0 80px rgba(124,168,255,0.15)'}}>
+          "It feels like pairing with someone<br/>who never runs out of patience."
+        </div>
+        <div style={{width:80,height:1,background:`linear-gradient(90deg,transparent,${T.accent.coral},transparent)`,
+          margin:'28px auto',opacity:quoteOp}}/>
+        <div style={{display:'flex',gap:12,marginTop:8,flexWrap:'wrap',justifyContent:'center'}}>
+          {reasons.map((r,i)=>{
+            const s=rStarts[i];
+            const op=interpolate(lt,[s,s+0.45],[0,1],Easing.outCubic);
+            const y=interpolate(lt,[s,s+0.45],[16,0],Easing.outBack);
+            return <div key={r} style={{opacity:op,transform:`translateY(${y}px)`}}><Chip label={r} accent={accents[i]}/></div>;
+          })}
+        </div>
+      </div>
+    </Layer>
+  );
+}
+window.scene9Why=scene9Why;
+})();
+</script>
+
+<!-- Scene 10: Your Stack (NEW) -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,SplitText,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene10Stack(lt){
+  const introOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const cards=[
+    {icon:'🧠',label:'MEMORY',desc:'Every preference, style, and correction — saved forever.',color:T.accent.coral,start:0.8},
+    {icon:'⚡',label:'SKILLS',desc:'Specialized tools Claude reaches for automatically.',color:T.accent.blue,start:1.5},
+    {icon:'🗺',label:'PLAN MODE',desc:'Thinks before it builds. Maps every step.',color:T.accent.mint,start:2.2},
+  ];
+  const resultOp=interpolate(lt,[3.2,4.0],[0,1],Easing.outCubic);
+  const resultScale=interpolate(lt,[3.2,4.0],[0.85,1],Easing.outBack);
+  const arrowOp=interpolate(lt,[3.0,3.5],[0,1],Easing.outCubic);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',zIndex:2,padding:'0 100px'}}>
+        <div style={{opacity:introOp,fontFamily:T.font.mono,fontSize:13,color:T.ink.muted,letterSpacing:3,marginBottom:32,textTransform:'uppercase'}}>
+          Stack these three things
+        </div>
+        <div style={{display:'flex',gap:20,marginBottom:28}}>
+          {cards.map((c,i)=>{
+            const op=interpolate(lt,[c.start,c.start+0.6],[0,1],Easing.outCubic);
+            const y=interpolate(lt,[c.start,c.start+0.7],[50,0],Easing.outBack);
+            const pulse=0.5+0.5*Math.sin(lt*1.5+i*1.2);
+            return(
+              <div key={c.label} style={{opacity:op,transform:`translateY(${y}px)`,
+                width:260,padding:'28px 24px',borderRadius:16,
+                background:`linear-gradient(145deg,rgba(6,8,16,0.9),rgba(12,14,26,0.9))`,
+                border:`1px solid ${c.color}44`,
+                boxShadow:`0 20px 60px rgba(0,0,0,0.4),0 0 30px ${c.color}${Math.floor(pulse*16).toString(16).padStart(2,'0')},inset 0 1px 0 rgba(255,255,255,0.05)`,
+                textAlign:'center'}}>
+                <div style={{fontSize:36,marginBottom:12}}>{c.icon}</div>
+                <div style={{fontFamily:T.font.mono,fontSize:11,letterSpacing:3,color:c.color,marginBottom:10,textShadow:`0 0 15px ${c.color}`}}>
+                  {c.label}
+                </div>
+                <div style={{fontFamily:T.font.sans,fontSize:14,color:T.ink.secondary,lineHeight:1.5}}>
+                  {c.desc}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{opacity:arrowOp,fontSize:28,color:T.ink.muted,marginBottom:16}}>↓</div>
+        <div style={{opacity:resultOp,transform:`scale(${resultScale})`,
+          padding:'20px 40px',borderRadius:16,
+          background:`linear-gradient(90deg,rgba(217,119,87,0.12),rgba(124,168,255,0.12))`,
+          border:`1px solid rgba(217,119,87,0.3)`,
+          boxShadow:`0 0 60px rgba(124,168,255,0.12),inset 0 1px 0 rgba(255,255,255,0.05)`,
+          textAlign:'center'}}>
+          <div style={{fontFamily:T.font.sans,fontSize:26,fontWeight:800,color:T.ink.primary,
+            background:`linear-gradient(90deg,${T.accent.coral},${T.accent.blue})`,
+            WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent'}}>
+            = A Claude that works exactly like you do.
+          </div>
+        </div>
+      </div>
+    </Layer>
+  );
+}
+window.scene10Stack=scene10Stack;
+})();
+</script>
+
+<!-- Scene 11: Practice → better prompts -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate,envS}=window;
+const {ScrambleText,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene11Practice(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const beforeOp=envS(lt,2.0,2.4,2.8,3.4);
+  const strikeW=interpolate(lt,[2.6,3.0],[0,100],Easing.outCubic);
+  const afterOp=interpolate(lt,[3.0,3.6],[0,1],Easing.outCubic);
+  const afterGlow=interpolate(lt,[3.4,4.0],[0,1],Easing.smooth);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={160} w={540} h={400} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:44,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="Prompting is a skill." start={0.2} dur={0.8} style={{display:'block'}}/>
+          <span style={{color:T.accent.blue,textShadow:T.glow.blue}}>I drill it.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          The more reps I put in, the more I notice what actually moves the output — specificity, context, constraints. It compounds faster than any other skill I've built.
+        </div>
+      </Layer>
+      <Layer x={690} y={195} w={460} h={290} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="prompt_evolution.txt" w={460} h={290}>
+          <div style={{fontFamily:T.font.mono,fontSize:13,lineHeight:1.8}}>
+            <div style={{opacity:beforeOp,position:'relative',color:'rgba(244,241,236,0.35)',marginBottom:16}}>
+              <div style={{fontFamily:T.font.mono,fontSize:11,color:T.ink.muted,marginBottom:6,letterSpacing:2}}>BEFORE:</div>
+              "make it better"
+              <div style={{position:'absolute',top:'55%',left:0,height:1,width:`${strikeW}%`,
+                background:T.accent.coral,opacity:0.6}}/>
+            </div>
+            <div style={{opacity:afterOp}}>
+              <div style={{fontFamily:T.font.mono,fontSize:11,color:T.accent.mint,marginBottom:6,letterSpacing:2,
+                textShadow:afterGlow>0.5?T.glow.mint:undefined}}>AFTER:</div>
+              <div style={{color:T.accent.mint,lineHeight:1.6,
+                textShadow:afterGlow>0.5?`0 0 20px rgba(127,227,196,0.5)`:undefined}}>
+                "match the dark cinematic look — coral accent, mouse-reactive spotlight, hold each scene ≥2s to read"
+              </div>
+            </div>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene11Practice=scene11Practice;
+})();
+</script>
+
+<!-- Scene 12: Study the best, go further -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {ScrambleText,Chip,HoloPanel,AuroraLayer}=window;
+const T=window.THEME;
+
+function scene12Beyond(lt){
+  const headOp=interpolate(lt,[0.2,0.8],[0,1],Easing.outCubic);
+  const headY=interpolate(lt,[0.2,0.9],[24,0],Easing.outCubic);
+  const bodyOp=interpolate(lt,[0.9,1.6],[0,1],Easing.outCubic);
+  const chips=['Study competitors','Push past the norm'];
+  const chipStarts=[1.8,2.1];
+  const accents=[T.accent.coral,T.accent.blue];
+  const panelOp=interpolate(lt,[1.0,1.9],[0,1],Easing.outCubic);
+  const panelX=interpolate(lt,[1.0,1.9],[50,0],Easing.outBack);
+  const statOp=interpolate(lt,[2.4,3.0],[0,1],Easing.outBack);
+  const statScale=interpolate(lt,[2.4,3.0],[0.6,1],Easing.outElastic);
+  const linkOp=interpolate(lt,[3.0,3.6],[0,1],Easing.outCubic);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <Layer x={110} y={140} w={540} h={440} style={{zIndex:2}}>
+        <div style={{opacity:headOp,transform:`translateY(${headY}px)`,fontSize:46,fontWeight:800,color:T.ink.primary,fontFamily:T.font.sans,lineHeight:1.15}}>
+          <ScrambleText text="Study the best." start={0.2} dur={0.8} style={{display:'block'}}/>
+          <span style={{color:T.accent.coral,textShadow:T.glow.coral}}>Then go further.</span>
+        </div>
+        <div style={{opacity:bodyOp,marginTop:22,fontSize:19,color:T.ink.secondary,fontFamily:T.font.sans,lineHeight:1.6,maxWidth:460}}>
+          I watch what top studios and teaser creators do — pacing, reveals, sound design — then push Claude past it, not just match it.
+        </div>
+        <div style={{marginTop:24}}>
+          {chips.map((c,i)=>{
+            const s=chipStarts[i];
+            const op=interpolate(lt,[s,s+0.4],[0,1],Easing.outCubic);
+            return <span key={c} style={{opacity:op}}><Chip label={c} accent={accents[i]}/></span>;
+          })}
+        </div>
+      </Layer>
+      <Layer x={690} y={195} w={460} h={310} opacity={panelOp} style={{transform:`translateX(${panelX}px)`,zIndex:2}}>
+        <HoloPanel url="gurneyk.github.io/Portfolio-Company-Website" w={460} h={310}>
+          <div style={{display:'flex',flexDirection:'column',gap:18,height:'100%',justifyContent:'center'}}>
+            <div style={{opacity:statOp,transform:`scale(${statScale})`,transformOrigin:'left center',
+              display:'flex',alignItems:'baseline',gap:12}}>
+              <div style={{fontFamily:T.font.sans,fontSize:64,fontWeight:900,
+                background:`linear-gradient(135deg,${T.accent.coral},${T.accent.blue})`,
+                WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent',
+                filter:'drop-shadow(0 0 25px rgba(217,119,87,0.4))'}}>∞</div>
+              <div style={{fontFamily:T.font.sans,fontSize:14,color:T.ink.secondary,lineHeight:1.5,maxWidth:220}}>
+                videos shipped — and a dedicated H3L portfolio is on the way.
+              </div>
+            </div>
+            <a href="https://gurneyk.github.io/Portfolio-Company-Website/" target="_blank" rel="noopener noreferrer"
+              style={{opacity:linkOp,fontFamily:T.font.mono,fontSize:14,color:T.accent.blue,
+                textDecoration:'none',borderBottom:`1px solid ${T.accent.blue}55`,
+                paddingBottom:3,textShadow:T.glow.blue,display:'inline-block'}}>
+              gurneyk.github.io/Portfolio-Company-Website →
+            </a>
+          </div>
+        </HoloPanel>
+      </Layer>
+    </Layer>
+  );
+}
+window.scene12Beyond=scene12Beyond;
+})();
+</script>
+
+<!-- Scene 13: Close -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {Layer,Easing,interpolate}=window;
+const {SplitText,NeuralNet,AuroraLayer}=window;
+const T=window.THEME;
+
+const BURST=Array.from({length:30},(_,i)=>({
+  angle:(i/30)*Math.PI*2, speed:180+i*12, size:2+(i%4),
+  hue:i%3===0?T.accent.coral:i%3===1?T.accent.blue:T.accent.mint,
+}));
+
+function scene13Close(lt){
+  const burstT=Math.max(0,lt-0.6);
+  const burstOp=interpolate(lt,[0.6,1.2],[0,1],Easing.outCubic);
+  const titleOp=interpolate(lt,[0.4,1.1],[0,1],Easing.outCubic);
+  const titleScale=interpolate(lt,[0.4,1.1],[0.6,1],Easing.outElastic);
+  const subOp=interpolate(lt,[1.5,2.2],[0,1],Easing.outCubic);
+  const linkOp=interpolate(lt,[2.5,3.2],[0,1],Easing.outCubic);
+  const linkScale=interpolate(lt,[2.5,3.2],[0.8,1],Easing.outBack);
+  const glowPulse=0.5+0.5*Math.sin(lt*2.5);
+  return(
+    <Layer x={0} y={0} w={1280} h={720}>
+      <AuroraLayer lt={lt}/>
+      <div style={{opacity:0.35,pointerEvents:'none'}}><NeuralNet lt={lt} opacity={0.6}/></div>
+      {/* burst particles */}
+      <div style={{position:'absolute',left:640,top:360,pointerEvents:'none',opacity:burstOp}}>
+        {BURST.map((p,i)=>{
+          const dist=p.speed*Easing.outCubic(Math.min(1,burstT*1.2));
+          const fadeOp=Math.max(0,1-burstT*0.4);
+          const x=Math.cos(p.angle)*dist;
+          const y=Math.sin(p.angle)*dist;
+          return(
+            <div key={i} style={{position:'absolute',left:x,top:y,width:p.size,height:p.size,
+              borderRadius:'50%',background:p.hue,
+              boxShadow:`0 0 ${p.size*3}px ${p.hue}`,opacity:fadeOp,
+              transform:'translate(-50%,-50%)'}}/>
+          );
+        })}
+      </div>
+      <div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:20,zIndex:2}}>
+        <div style={{opacity:titleOp,transform:`scale(${titleScale})`,
+          fontSize:100,fontWeight:900,fontFamily:T.font.sans,letterSpacing:-3,
+          background:`linear-gradient(135deg,${T.accent.coral},${T.accent.blue},${T.accent.mint})`,
+          WebkitBackgroundClip:'text',backgroundClip:'text',color:'transparent',
+          filter:`drop-shadow(0 0 ${40+20*glowPulse}px rgba(217,119,87,0.4))`}}>
+          Your turn.
+        </div>
+        <div style={{opacity:subOp,fontSize:22,color:T.ink.secondary,fontFamily:T.font.sans,textAlign:'center',maxWidth:580,lineHeight:1.6}}>
+          Open Claude. Start small. Iterate.<br/>Teach it once and it remembers forever.
+        </div>
+        <div style={{opacity:linkScale>0.85?linkOp:0,transform:`scale(${linkScale})`,marginTop:10,display:'flex',gap:24,alignItems:'center'}}>
+          <a href="https://github.com/GurneyK/Design-library" target="_blank" rel="noopener noreferrer"
+            style={{fontFamily:T.font.mono,fontSize:16,color:T.accent.coral,textDecoration:'none',
+              borderBottom:`1px solid ${T.accent.coral}66`,paddingBottom:3,
+              textShadow:`0 0 ${20+15*glowPulse}px rgba(217,119,87,0.8)`}}>
+            github.com/GurneyK/Design-library
+          </a>
+        </div>
+      </div>
+    </Layer>
+  );
+}
+window.scene13Close=scene13Close;
+})();
+</script>
+
+<!-- App -->
+<script type="text/babel" data-presets="react">
+(function(){
+const {useState,useRef,useEffect}=React;
+const {StageCtx,useStageScale,toggleFullscreen,Particles,Scanlines,SpotlightInner,Wordmark,TransitionFlash}=window;
+
+const SCENES=[
+  window.scene1Title,window.scene2Hook,window.scene3Built,window.scene4Github,
+  window.scene5Skills,window.scene6Memory,window.scene7Plan,window.scene8Multiplier,
+  window.scene9Why,window.scene10Stack,window.scene11Practice,window.scene12Beyond,window.scene13Close,
+];
+const SCENE_BG=[
+  window.THEME.bg.cosmic,  // 1 title
+  window.THEME.bg.void,    // 2 hook
+  window.THEME.bg.plum,    // 3 built
+  window.THEME.bg.teal,    // 4 github
+  window.THEME.bg.navy,    // 5 skills
+  window.THEME.bg.ember,   // 6 memory
+  window.THEME.bg.ink,     // 7 plan
+  window.THEME.bg.void,    // 8 multiplier
+  window.THEME.bg.cosmic,  // 9 why
+  window.THEME.bg.plum,    // 10 stack
+  window.THEME.bg.navy,    // 11 practice
+  window.THEME.bg.teal,    // 12 beyond
+  window.THEME.bg.void,    // 13 close
+];
+const FADE_MS=500;
+
+function SceneLayer({idx,leaving,onLeft}){
+  const [lt,setLt]=useState(0);
+  const [shown,setShown]=useState(false);
+  const startRef=useRef(performance.now());
+
+  useEffect(()=>{
+    const showRaf=requestAnimationFrame(()=>setShown(true));
+    let raf;
+    const tick=(now)=>{ setLt((now-startRef.current)/1000); raf=requestAnimationFrame(tick); };
+    raf=requestAnimationFrame(tick);
+    return()=>{ cancelAnimationFrame(raf); cancelAnimationFrame(showRaf); };
+  },[]);
+
+  useEffect(()=>{
+    if(!leaving) return;
+    const id=setTimeout(()=>onLeft&&onLeft(),FADE_MS+30);
+    return()=>clearTimeout(id);
+  },[leaving]);
+
+  const opacity=leaving?0:(shown?1:0);
+  const transition=`opacity ${leaving?FADE_MS:Math.floor(FADE_MS*0.7)}ms ease`;
+  return(
+    <div style={{position:'absolute',inset:0,opacity,transition,zIndex:leaving?1:2,pointerEvents:leaving?'none':'auto'}}>
+      <div style={{position:'absolute',inset:0,background:SCENE_BG[idx]}}/>
+      <StageCtx.Provider value={{t:lt,duration:Infinity}}>
+        {SCENES[idx](lt)}
+      </StageCtx.Provider>
+    </div>
+  );
+}
+
+function AmbientParticles(){
+  const [t,setT]=useState(0);
+  const startRef=useRef(performance.now());
+  useEffect(()=>{
+    let raf;
+    const tick=(now)=>{ setT((now-startRef.current)/1000); raf=requestAnimationFrame(tick); };
+    raf=requestAnimationFrame(tick);
+    return()=>cancelAnimationFrame(raf);
+  },[]);
+  return <Particles t={t}/>;
+}
+
+function Controls({idx,total,goPrev,goNext,goTo}){
+  return(
+    <div className="controls">
+      <button onClick={goPrev} disabled={idx===0} title="Previous (←)">‹ Prev</button>
+      <div className="dots">
+        {Array.from({length:total}).map((_,i)=>(
+          <button key={i} className={'dot'+(i===idx?' active':'')} onClick={()=>goTo(i)} title={`Slide ${i+1}`}/>
+        ))}
+      </div>
+      <button onClick={goNext} disabled={idx===total-1} title="Next (→ / Space)">Next ›</button>
+      <span style={{fontFamily:'ui-monospace,monospace',opacity:0.6}}>{idx+1}/{total}</span>
+      <button onClick={toggleFullscreen} title="Fullscreen (F)">⛶</button>
+    </div>
+  );
+}
+
+function Deck(){
+  const total=SCENES.length;
+  const idRef=useRef(1);
+  const [idx,setIdx]=useState(0);
+  const [layers,setLayers]=useState([{key:0,idx:0}]);
+  const [flashing,setFlashing]=useState(false);
+  const scale=useStageScale(1280,720);
+
+  const goTo=(next)=>{
+    const clamped=Math.max(0,Math.min(total-1,next));
+    if(clamped===idx) return;
+    setFlashing(true);
+    setTimeout(()=>setFlashing(false),250);
+    setIdx(clamped);
+    setLayers((prev)=>[
+      ...prev.map((l)=>({...l,leaving:true})),
+      {key:idRef.current++,idx:clamped},
+    ]);
+  };
+  const goNext=()=>goTo(idx+1);
+  const goPrev=()=>goTo(idx-1);
+  const removeLayer=(key)=>setLayers((prev)=>prev.filter((l)=>l.key!==key));
+
+  useEffect(()=>{
+    const onKey=(e)=>{
+      if(e.code==='ArrowRight'||e.code==='Space'){e.preventDefault();goNext();}
+      else if(e.code==='ArrowLeft'){goPrev();}
+      else if(e.code==='KeyF'){toggleFullscreen();}
+    };
+    window.addEventListener('keydown',onKey);
+    return()=>window.removeEventListener('keydown',onKey);
+  },[idx]);
+
+  const embed=new URLSearchParams(location.search).get('embed')==='1';
+
+  return(
+    <>
+      <div className="stage" style={{width:1280,height:720,transform:`scale(${scale})`}}>
+        {layers.map((l)=>(
+          <SceneLayer key={l.key} idx={l.idx} leaving={!!l.leaving} onLeft={()=>removeLayer(l.key)}/>
+        ))}
+        <div style={{position:'absolute',inset:0,zIndex:1,pointerEvents:'none'}}><AmbientParticles/></div>
+        <div style={{position:'absolute',inset:0,zIndex:3,pointerEvents:'none'}}><Scanlines/></div>
+        <SpotlightInner/>
+        <Wordmark/>
+        <TransitionFlash active={flashing}/>
+      </div>
+      {!embed&&<Controls idx={idx} total={total} goPrev={goPrev} goNext={goNext} goTo={goTo}/>}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('app')).render(<Deck/>);
+})();
+</script>
+
+</body>
+</html>
