@@ -18,4 +18,4 @@ The original source file was copied from:
 
 - `index.html` is the presentation entry point.
 - The page loads React, ReactDOM, and Babel from public CDNs.
-- The `.github/workflows/pages.yml` workflow deploys the site whenever `main` changes.
+- GitHub Pages should serve from the `main` branch at the repository root.
